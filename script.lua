@@ -1,4 +1,4 @@
--- CoderScripts Hub | BloxStrike (Fixed & Complete)
+-- CoderScripts Hub | BloxStrike (Fixed, Complete + FOV Circle)
 -- UI Style: Material 3 / Material You (Dark AMOLED) with Fluid M3 Animations, Expand/Shrink Resize & Full Unload
 
 local Players = game:GetService("Players")
@@ -17,6 +17,8 @@ local Config = {
         SilentAimEnabled = false,
         SilentAimFov = 150,
         SilentAimHitPart = "Head",
+        ShowFovCircle = true,
+        FovMode = "SilentAim", -- "SilentAim" or "AimAssist"
         AimAssistEnabled = false,
         AimAssistFov = 120,
         AimAssistSmoothness = 25
@@ -118,6 +120,41 @@ ScreenGui.IgnoreGuiInset = true
 pcall(function() ScreenGui.Parent = GuiParent end)
 if not ScreenGui.Parent then
     ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- FOV Circle (UI + optional Drawing fallback)
+local FovGuiFrame = Instance.new("Frame")
+FovGuiFrame.Name = "FovCircleFrame"
+FovGuiFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+FovGuiFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+FovGuiFrame.Size = UDim2.new(0, Config.Combat.SilentAimFov * 2, 0, Config.Combat.SilentAimFov * 2)
+FovGuiFrame.BackgroundTransparency = 1
+FovGuiFrame.BorderSizePixel = 0
+FovGuiFrame.Visible = false
+FovGuiFrame.ZIndex = 2
+FovGuiFrame.Parent = ScreenGui
+
+local FovCorner = Instance.new("UICorner")
+FovCorner.CornerRadius = UDim.new(1, 0)
+FovCorner.Parent = FovGuiFrame
+
+local FovStroke = Instance.new("UIStroke")
+FovStroke.Color = Theme.Primary
+FovStroke.Thickness = 1.5
+FovStroke.Transparency = 0.2
+FovStroke.Parent = FovGuiFrame
+
+local FovDrawing = nil
+if Drawing and Drawing.new then
+    pcall(function()
+        FovDrawing = Drawing.new("Circle")
+        FovDrawing.Visible = false
+        FovDrawing.Thickness = 1.5
+        FovDrawing.NumSides = 64
+        FovDrawing.Filled = false
+        FovDrawing.Color = Theme.Primary
+        FovDrawing.Transparency = 0.85
+    end)
 end
 
 -- Lifecycle & Cleanup Registry
@@ -230,6 +267,7 @@ local function CloseScriptCompletely()
 
     Config.Combat.SilentAimEnabled = false
     Config.Combat.AimAssistEnabled = false
+    Config.Combat.ShowFovCircle = false
     Config.Visuals.EspEnabled = false
     Config.Visuals.ThirdPersonEnabled = false
     Config.Visuals.ShaderHandEnabled = false
@@ -251,6 +289,14 @@ local function CloseScriptCompletely()
     ClearAllEsp()
     RestoreParts()
     RestoreMovement()
+
+    if FovDrawing then
+        pcall(function()
+            FovDrawing.Visible = false
+            FovDrawing:Remove()
+        end)
+        FovDrawing = nil
+    end
 
     local espFolder = GuiParent:FindFirstChild("CoderScripts_BS_ESP")
     if espFolder then pcall(function() espFolder:Destroy() end) end
@@ -1013,6 +1059,14 @@ CreateNavTab("Visuals", false)
 CreateNavTab("Player", false)
 
 -- Populate Combat Tab
+AddToggle(CombatPage, "FovCircle", "Показывать круг FOV", "Отображает круг радиуса захвата на экране", true, function(v)
+    Config.Combat.ShowFovCircle = v
+end)
+
+AddSelector(CombatPage, "FovMode", "Источник круга FOV", "Какой радиус показывать на экране", { "SilentAim", "AimAssist" }, 1, function(v)
+    Config.Combat.FovMode = v
+end)
+
 AddToggle(CombatPage, "SilentAim", "Silent Aim", "Наводит выстрелы и лучи на цель в FOV", false, function(v)
     Config.Combat.SilentAimEnabled = v
 end)
@@ -1169,7 +1223,7 @@ TrackConnection(UserInputService.InputBegan:Connect(function(input, gameProcesse
 end))
 
 -- ==========================================
--- CORE LOGIC: Aim, Visuals, AntiAim, Movement
+-- CORE LOGIC: Aim, FOV Circle, Visuals, AntiAim, Movement
 -- ==========================================
 
 local function IsTeammate(plr)
@@ -1217,6 +1271,28 @@ local function GetClosestPlayerInFov(fovPx, hitPartName)
     end
 
     return bestPlr, bestPart
+end
+
+local function UpdateFovCircle()
+    local activeFov = (Config.Combat.FovMode == "AimAssist") and Config.Combat.AimAssistFov or Config.Combat.SilentAimFov
+    local shouldShow = (not ScriptClosed) and Config.Combat.ShowFovCircle and (Config.Combat.SilentAimEnabled or Config.Combat.AimAssistEnabled or isGuiOpen)
+    local center = Camera and Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5) or Vector2.new(500, 300)
+
+    FovGuiFrame.Visible = shouldShow
+    if shouldShow then
+        FovGuiFrame.Position = UDim2.new(0, center.X, 0, center.Y)
+        FovGuiFrame.Size = UDim2.new(0, activeFov * 2, 0, activeFov * 2)
+    end
+
+    if FovDrawing then
+        pcall(function()
+            FovDrawing.Visible = shouldShow
+            if shouldShow then
+                FovDrawing.Position = center
+                FovDrawing.Radius = activeFov
+            end
+        end)
+    end
 end
 
 -- Silent Aim Hook (Raycast + FindPartOnRay + Mouse.Hit/Target)
@@ -1351,6 +1427,8 @@ local antiAimTick = 0
 
 TrackConnection(RunService.RenderStepped:Connect(function(dt)
     if ScriptClosed then return end
+
+    UpdateFovCircle()
 
     if Config.Combat.SilentAimEnabled then
         local _, sPart = GetClosestPlayerInFov(Config.Combat.SilentAimFov, Config.Combat.SilentAimHitPart)
