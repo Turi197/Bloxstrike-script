@@ -1,4 +1,4 @@
--- CoderScripts Hub | BloxStrike
+-- CoderScripts Hub | BloxStrike (Fixed & Complete)
 -- UI Style: Material 3 / Material You (Dark AMOLED) with Fluid M3 Animations, Expand/Shrink Resize & Full Unload
 
 local Players = game:GetService("Players")
@@ -6,7 +6,6 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
-local Lighting = game:GetService("Lighting")
 local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
@@ -16,11 +15,11 @@ local Camera = Workspace.CurrentCamera
 local Config = {
     Combat = {
         SilentAimEnabled = false,
-        SilentAimFov = 140,
+        SilentAimFov = 150,
         SilentAimHitPart = "Head",
         AimAssistEnabled = false,
         AimAssistFov = 120,
-        AimAssistSmoothness = 24
+        AimAssistSmoothness = 25
     },
     Visuals = {
         EspEnabled = false,
@@ -91,8 +90,18 @@ local function PlayTween(obj, info, props)
     return tween
 end
 
--- Cleanup existing instance
-local GuiParent = (gethui and gethui()) or CoreGui
+-- Safe Parent Resolver
+local function GetGuiParent()
+    if gethui then
+        local ok, res = pcall(gethui)
+        if ok and res then return res end
+    end
+    local okCore, core = pcall(function() return CoreGui end)
+    if okCore and core then return core end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local GuiParent = GetGuiParent()
 if GuiParent:FindFirstChild("CoderScripts_BloxStrike") then
     GuiParent:FindFirstChild("CoderScripts_BloxStrike"):Destroy()
 end
@@ -105,14 +114,18 @@ local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "CoderScripts_BloxStrike"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = GuiParent
+ScreenGui.IgnoreGuiInset = true
+pcall(function() ScreenGui.Parent = GuiParent end)
+if not ScreenGui.Parent then
+    ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
 
 -- Lifecycle & Cleanup Registry
 local Connections = {}
 local ScriptClosed = false
 local ActiveEspObjects = {}
 local OriginalPartProps = {}
-local AppliedSkinInstances = {}
+local SilentAimTargetPart = nil
 
 local function TrackConnection(conn)
     table.insert(Connections, conn)
@@ -128,8 +141,8 @@ end))
 local function DestroyEspEntry(model)
     local entry = ActiveEspObjects[model]
     if not entry then return end
-    if entry.Highlight then entry.Highlight:Destroy() end
-    if entry.Billboard then entry.Billboard:Destroy() end
+    if entry.Highlight then pcall(function() entry.Highlight:Destroy() end) end
+    if entry.Billboard then pcall(function() entry.Billboard:Destroy() end) end
     ActiveEspObjects[model] = nil
 end
 
@@ -150,15 +163,6 @@ local function RestoreParts()
         end
     end
     table.clear(OriginalPartProps)
-
-    for _, inst in ipairs(AppliedSkinInstances) do
-        if inst and inst.Parent then
-            pcall(function()
-                inst:Destroy()
-            end)
-        end
-    end
-    table.clear(AppliedSkinInstances)
 end
 
 local function RestoreMovement()
@@ -193,7 +197,6 @@ MainFrame.BackgroundTransparency = 0
 MainFrame.BorderSizePixel = 0
 MainFrame.ClipsDescendants = true
 MainFrame.Active = true
-MainFrame.Draggable = true
 MainFrame.Parent = ScreenGui
 
 local MainScale = Instance.new("UIScale")
@@ -212,11 +215,18 @@ MainStroke.Parent = MainFrame
 
 local isResizing = false
 
+-- Smooth Window Dragging (works reliably across executors)
+local isDraggingWindow = false
+local dragStartPos = Vector2.zero
+local windowStartPos = UDim2.new()
+
 -- Full Unload Function (Close Button)
 local function CloseScriptCompletely()
     if ScriptClosed then return end
     ScriptClosed = true
     isResizing = false
+    isDraggingWindow = false
+    SilentAimTargetPart = nil
 
     Config.Combat.SilentAimEnabled = false
     Config.Combat.AimAssistEnabled = false
@@ -234,9 +244,7 @@ local function CloseScriptCompletely()
     table.clear(KeybindCallbacks)
 
     for _, conn in ipairs(Connections) do
-        pcall(function()
-            conn:Disconnect()
-        end)
+        pcall(function() conn:Disconnect() end)
     end
     table.clear(Connections)
 
@@ -245,9 +253,7 @@ local function CloseScriptCompletely()
     RestoreMovement()
 
     local espFolder = GuiParent:FindFirstChild("CoderScripts_BS_ESP")
-    if espFolder then
-        espFolder:Destroy()
-    end
+    if espFolder then pcall(function() espFolder:Destroy() end) end
 
     PlayTween(MainScale, Motion.Accelerate, { Scale = 0.88 })
     PlayTween(MainStroke, Motion.Accelerate, { Transparency = 1 })
@@ -258,9 +264,7 @@ local function CloseScriptCompletely()
 
     if closeTween then
         closeTween.Completed:Connect(function()
-            if ScreenGui and ScreenGui.Parent then
-                ScreenGui:Destroy()
-            end
+            if ScreenGui and ScreenGui.Parent then ScreenGui:Destroy() end
         end)
     elseif ScreenGui and ScreenGui.Parent then
         ScreenGui:Destroy()
@@ -288,9 +292,7 @@ local function SetGuiVisible(visible)
         PlayTween(MainFrame, Motion.Expressive, { Position = UDim2.new(0.5, curX, 0.5, curY) })
         local t = PlayTween(MainStroke, Motion.Decelerate, { Transparency = 0.5 })
         if t then
-            t.Completed:Connect(function()
-                isAnimatingGui = false
-            end)
+            t.Completed:Connect(function() isAnimatingGui = false end)
         else
             isAnimatingGui = false
         end
@@ -329,6 +331,15 @@ TopBar.Size = UDim2.new(1, 0, 0, 52)
 TopBar.BackgroundTransparency = 1
 TopBar.Parent = MainFrame
 
+TopBar.InputBegan:Connect(function(input)
+    if ScriptClosed or isResizing then return end
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        isDraggingWindow = true
+        dragStartPos = Vector2.new(input.Position.X, input.Position.Y)
+        windowStartPos = MainFrame.Position
+    end
+end)
+
 -- Top-Left Close Button
 local CloseBtn = Instance.new("TextButton")
 CloseBtn.Name = "CloseButton"
@@ -340,6 +351,7 @@ CloseBtn.Font = Enum.Font.GothamBold
 CloseBtn.TextSize = 12
 CloseBtn.TextColor3 = Theme.CloseText
 CloseBtn.AutoButtonColor = false
+CloseBtn.ZIndex = 5
 CloseBtn.Parent = TopBar
 
 local CloseCorner = Instance.new("UICorner")
@@ -480,7 +492,7 @@ ResizeGrip.InputBegan:Connect(function(input)
         lastGripClick = now
 
         isResizing = true
-        MainFrame.Draggable = false
+        isDraggingWindow = false
         resizeStartMouse = Vector2.new(input.Position.X, input.Position.Y)
         resizeStartSize = MainFrame.AbsoluteSize
         PlayTween(ResizeGrip, Motion.Snap, { BackgroundColor3 = Theme.SecondaryContainer, TextColor3 = Theme.Primary, BackgroundTransparency = 0 })
@@ -488,22 +500,36 @@ ResizeGrip.InputBegan:Connect(function(input)
 end)
 
 TrackConnection(UserInputService.InputChanged:Connect(function(input)
-    if ScriptClosed or not isResizing then return end
+    if ScriptClosed then return end
     if input.UserInputType == Enum.UserInputType.MouseMovement then
-        local delta = Vector2.new(input.Position.X, input.Position.Y) - resizeStartMouse
-        local newW = math.clamp(resizeStartSize.X + delta.X, WindowLimits.MinWidth, WindowLimits.MaxWidth)
-        local newH = math.clamp(resizeStartSize.Y + delta.Y, WindowLimits.MinHeight, WindowLimits.MaxHeight)
-        MainFrame.Size = UDim2.new(0, newW, 0, newH)
+        if isResizing then
+            local delta = Vector2.new(input.Position.X, input.Position.Y) - resizeStartMouse
+            local newW = math.clamp(resizeStartSize.X + delta.X, WindowLimits.MinWidth, WindowLimits.MaxWidth)
+            local newH = math.clamp(resizeStartSize.Y + delta.Y, WindowLimits.MinHeight, WindowLimits.MaxHeight)
+            MainFrame.Size = UDim2.new(0, newW, 0, newH)
+        elseif isDraggingWindow then
+            local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStartPos
+            MainFrame.Position = UDim2.new(
+                windowStartPos.X.Scale,
+                windowStartPos.X.Offset + delta.X,
+                windowStartPos.Y.Scale,
+                windowStartPos.Y.Offset + delta.Y
+            )
+        end
     end
 end))
 
 TrackConnection(UserInputService.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 and isResizing then
-        isResizing = false
-        if not ScriptClosed then
-            MainFrame.Draggable = true
-            PlayTween(ResizeGrip, Motion.Snap, { BackgroundColor3 = Theme.SurfaceHigh, TextColor3 = Theme.TextSecondary, BackgroundTransparency = 0.2 })
-            PlayTween(ResizeScale, Motion.Snap, { Scale = 1.0 })
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        if isDraggingWindow then
+            isDraggingWindow = false
+        end
+        if isResizing then
+            isResizing = false
+            if not ScriptClosed then
+                PlayTween(ResizeGrip, Motion.Snap, { BackgroundColor3 = Theme.SurfaceHigh, TextColor3 = Theme.TextSecondary, BackgroundTransparency = 0.2 })
+                PlayTween(ResizeScale, Motion.Snap, { Scale = 1.0 })
+            end
         end
     end
 end))
@@ -986,16 +1012,16 @@ CreateNavTab("Combat", true)
 CreateNavTab("Visuals", false)
 CreateNavTab("Player", false)
 
--- Populate Combat Tab: Silent Aim & Aim Assist
-AddToggle(CombatPage, "SilentAim", "Silent Aim", "Перенаправляет попадания на цель в радиусе FOV", false, function(v)
+-- Populate Combat Tab
+AddToggle(CombatPage, "SilentAim", "Silent Aim", "Наводит выстрелы и лучи на цель в FOV", false, function(v)
     Config.Combat.SilentAimEnabled = v
 end)
 
-AddSlider(CombatPage, "Silent Aim FOV (px)", 30, 360, 140, function(v)
+AddSlider(CombatPage, "Silent Aim FOV (px)", 30, 400, 150, function(v)
     Config.Combat.SilentAimFov = v
 end)
 
-AddSelector(CombatPage, "SilentHitPart", "Hitbox Silent Aim", "Выбор части тела для попадания", { "Head", "HumanoidRootPart", "Torso" }, 1, function(v)
+AddSelector(CombatPage, "SilentHitPart", "Hitbox Silent Aim", "Цель попадания", { "Head", "HumanoidRootPart", "UpperTorso" }, 1, function(v)
     Config.Combat.SilentAimHitPart = v
 end)
 
@@ -1003,17 +1029,18 @@ AddToggle(CombatPage, "AimAssist", "Aim Assist", "Плавное доведен�
     Config.Combat.AimAssistEnabled = v
 end)
 
-AddSlider(CombatPage, "Aim Assist FOV (px)", 30, 360, 120, function(v)
+AddSlider(CombatPage, "Aim Assist FOV (px)", 30, 400, 120, function(v)
     Config.Combat.AimAssistFov = v
 end)
 
-AddSlider(CombatPage, "Плавность Aim Assist (%)", 5, 100, 24, function(v)
+AddSlider(CombatPage, "Плавность Aim Assist (%)", 5, 100, 25, function(v)
     Config.Combat.AimAssistSmoothness = v / 100
 end)
 
--- Populate Visuals Tab: ESP (Teammates/Enemies), Shader Hand, SpinBot, ThirdPerson, AntiAim, SkinChanger
+-- Populate Visuals Tab
 AddToggle(VisualsPage, "EspMaster", "ESP", "Подсветка игроков и дистанции", false, function(v)
     Config.Visuals.EspEnabled = v
+    if not v then ClearAllEsp() end
 end)
 
 AddToggle(VisualsPage, "EspTeammates", "ESP: Показывать своих", "Отображать союзников", false, function(v)
@@ -1040,7 +1067,7 @@ AddToggle(VisualsPage, "ShaderHand", "Shader Hand", "Неоновый/шейде
     if not v then RestoreParts() end
 end)
 
-AddSelector(VisualsPage, "ShaderColor", "Цвет Shader Hand", "Оттенок подсветки рук/оружия", { "Purple", "Cyan", "Crimson", "Emerald" }, 1, function(v)
+AddSelector(VisualsPage, "ShaderColor", "Цвет Shader Hand", "Оттенок подсветки", { "Purple", "Cyan", "Crimson", "Emerald" }, 1, function(v)
     Config.Visuals.ShaderHandColor = v
 end)
 
@@ -1054,7 +1081,7 @@ AddSlider(VisualsPage, "Скорость крутилки", 5, 80, 28, function(
     Config.Visuals.SpinSpeed = v
 end)
 
-AddToggle(VisualsPage, "AntiAim", "AntiAim", "Манипуляция углом персонажа и наклоном", false, function(v)
+AddToggle(VisualsPage, "AntiAim", "AntiAim", "Манипуляция углом персонажа", false, function(v)
     Config.Visuals.AntiAimEnabled = v
     local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
     if hum and not Config.Visuals.SpinBotEnabled then hum.AutoRotate = not v end
@@ -1065,11 +1092,11 @@ AddToggle(VisualsPage, "SkinChanger", "SkinChanger", "Визуальная см�
     if not v then RestoreParts() end
 end)
 
-AddSelector(VisualsPage, "SkinTheme", "Скин оружия", "Выбор визуального оформления оружия", { "Neon", "Gold", "Galaxy", "Carbon" }, 1, function(v)
+AddSelector(VisualsPage, "SkinTheme", "Скин оружия", "Оформление оружия", { "Neon", "Gold", "Galaxy", "Carbon" }, 1, function(v)
     Config.Visuals.SkinTheme = v
 end)
 
--- Populate Player Tab: SpeedHack & JumpPower
+-- Populate Player Tab
 AddToggle(PlayerPage, "SpeedHack", "SpeedHack", "Увеличивает скорость бега", false, function(v)
     Config.Player.SpeedEnabled = v
     if not v then
@@ -1153,6 +1180,16 @@ local function IsTeammate(plr)
     return false
 end
 
+local function FindTargetPartInModel(model, preferredName)
+    if not model then return nil end
+    return model:FindFirstChild(preferredName)
+        or model:FindFirstChild("Head")
+        or model:FindFirstChild("HumanoidRootPart")
+        or model:FindFirstChild("UpperTorso")
+        or model:FindFirstChild("Torso")
+        or model:FindFirstChildWhichIsA("BasePart")
+end
+
 local function GetClosestPlayerInFov(fovPx, hitPartName)
     if not Camera then return nil, nil end
     local center = Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
@@ -1164,8 +1201,8 @@ local function GetClosestPlayerInFov(fovPx, hitPartName)
         if plr ~= LocalPlayer and not IsTeammate(plr) and plr.Character then
             local char = plr.Character
             local hum = char:FindFirstChildOfClass("Humanoid")
-            local part = char:FindFirstChild(hitPartName) or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
-            if hum and hum.Health > 0 and part and not char:FindFirstChildOfClass("ForceField") then
+            local part = FindTargetPartInModel(char, hitPartName)
+            if (not hum or hum.Health > 0) and part and not char:FindFirstChildOfClass("ForceField") then
                 local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
                 if onScreen and screenPos.Z > 0 then
                     local d = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
@@ -1182,32 +1219,52 @@ local function GetClosestPlayerInFov(fovPx, hitPartName)
     return bestPlr, bestPart
 end
 
--- Silent Aim Hook (namecall + mouse/ray redirection when available)
+-- Silent Aim Hook (Raycast + FindPartOnRay + Mouse.Hit/Target)
 local mt = getrawmetatable and getrawmetatable(game)
 if mt and newcclosure and checkcaller then
     local oldNamecall = mt.__namecall
-    if setreadonly then setreadonly(mt, false) end
+    local oldIndex = mt.__index
+    if setreadonly then pcall(setreadonly, mt, false) end
+
     mt.__namecall = newcclosure(function(self, ...)
         local method = getnamecallmethod and getnamecallmethod()
         if not ScriptClosed and Config.Combat.SilentAimEnabled and not checkcaller() then
-            if method == "Raycast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
-                local _, targetPart = GetClosestPlayerInFov(Config.Combat.SilentAimFov, Config.Combat.SilentAimHitPart)
-                if targetPart and Camera then
-                    local args = { ... }
-                    if method == "Raycast" and typeof(args[1]) == "Vector3" then
-                        args[2] = (targetPart.Position - args[1]).Unit * 500
-                        return oldNamecall(self, table.unpack(args))
-                    elseif typeof(args[1]) == "Ray" then
-                        local r = args[1]
-                        args[1] = Ray.new(r.Origin, (targetPart.Position - r.Origin).Unit * 500)
-                        return oldNamecall(self, table.unpack(args))
-                    end
+            local _, targetPart = GetClosestPlayerInFov(Config.Combat.SilentAimFov, Config.Combat.SilentAimHitPart)
+            if targetPart then
+                local args = { ... }
+                if method == "Raycast" and typeof(args[1]) == "Vector3" then
+                    args[2] = (targetPart.Position - args[1]).Unit * 600
+                    return oldNamecall(self, table.unpack(args))
+                elseif (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist") and typeof(args[1]) == "Ray" then
+                    local r = args[1]
+                    args[1] = Ray.new(r.Origin, (targetPart.Position - r.Origin).Unit * 600)
+                    return oldNamecall(self, table.unpack(args))
                 end
             end
         end
         return oldNamecall(self, ...)
     end)
-    if setreadonly then setreadonly(mt, true) end
+
+    if oldIndex then
+        mt.__index = newcclosure(function(self, key)
+            if not ScriptClosed and Config.Combat.SilentAimEnabled and not checkcaller() and SilentAimTargetPart and SilentAimTargetPart.Parent then
+                if self == Workspace and (key == "CurrentCamera") then
+                    return oldIndex(self, key)
+                end
+                local okClass, isMouse = pcall(function() return self:IsA("Mouse") end)
+                if okClass and isMouse then
+                    if key == "Hit" then
+                        return CFrame.new(SilentAimTargetPart.Position)
+                    elseif key == "Target" then
+                        return SilentAimTargetPart
+                    end
+                end
+            end
+            return oldIndex(self, key)
+        end)
+    end
+
+    if setreadonly then pcall(setreadonly, mt, true) end
 end
 
 -- Shader Hand & SkinChanger Application
@@ -1244,12 +1301,21 @@ local function ApplyVisualsToCharacter()
                 end
             end
         end
+        if Camera then
+            for _, obj in ipairs(Camera:GetDescendants()) do
+                if obj:IsA("BasePart") then
+                    SavePartOriginal(obj)
+                    obj.Material = Enum.Material.Neon
+                    obj.Color = tint
+                end
+            end
+        end
     end
 
     if Config.Visuals.SkinChangerEnabled then
-        local tool = char:FindFirstChildOfClass("Tool")
-        if tool then
-            for _, part in ipairs(tool:GetDescendants()) do
+        local function StyleContainer(container)
+            if not container then return end
+            for _, part in ipairs(container:GetDescendants()) do
                 if part:IsA("BasePart") then
                     SavePartOriginal(part)
                     if Config.Visuals.SkinTheme == "Gold" then
@@ -1261,10 +1327,18 @@ local function ApplyVisualsToCharacter()
                     elseif Config.Visuals.SkinTheme == "Carbon" then
                         part.Material = Enum.Material.SmoothPlastic
                         part.Color = Color3.fromRGB(28, 28, 32)
-                    else -- Neon
+                    else
                         part.Material = Enum.Material.Neon
                         part.Color = Color3.fromRGB(0, 240, 210)
                     end
+                end
+            end
+        end
+        StyleContainer(char:FindFirstChildOfClass("Tool"))
+        if Camera then
+            for _, child in ipairs(Camera:GetChildren()) do
+                if child:IsA("Model") or child:IsA("Tool") then
+                    StyleContainer(child)
                 end
             end
         end
@@ -1277,6 +1351,13 @@ local antiAimTick = 0
 
 TrackConnection(RunService.RenderStepped:Connect(function(dt)
     if ScriptClosed then return end
+
+    if Config.Combat.SilentAimEnabled then
+        local _, sPart = GetClosestPlayerInFov(Config.Combat.SilentAimFov, Config.Combat.SilentAimHitPart)
+        SilentAimTargetPart = sPart
+    else
+        SilentAimTargetPart = nil
+    end
 
     if Config.Visuals.ShaderHandEnabled or Config.Visuals.SkinChangerEnabled then
         ApplyVisualsToCharacter()
@@ -1327,16 +1408,19 @@ TrackConnection(RunService.RenderStepped:Connect(function(dt)
     end
 end))
 
--- ESP System (Teammates & Enemies filter)
+-- ESP System (Teammates & Enemies filter + fallback root detection)
 local EspFolder = Instance.new("Folder")
 EspFolder.Name = "CoderScripts_BS_ESP"
-EspFolder.Parent = GuiParent
+pcall(function() EspFolder.Parent = GuiParent end)
+if not EspFolder.Parent then
+    EspFolder.Parent = ScreenGui
+end
 
 local MAX_HIGHLIGHTS = 24
-local MAX_ESP_DISTANCE = 500
+local MAX_ESP_DISTANCE = 600
 
 task.spawn(function()
-    while not ScriptClosed and task.wait(0.25) do
+    while not ScriptClosed and task.wait(0.2) do
         if ScriptClosed then break end
         if not Config.Visuals.EspEnabled then
             ClearAllEsp()
@@ -1344,7 +1428,7 @@ task.spawn(function()
         end
 
         local myChar = LocalPlayer.Character
-        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        local myRoot = myChar and FindTargetPartInModel(myChar, "HumanoidRootPart")
         local myPos = myRoot and myRoot.Position
 
         local seen = {}
@@ -1353,9 +1437,9 @@ task.spawn(function()
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LocalPlayer and plr.Character then
                 local char = plr.Character
-                local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
+                local root = FindTargetPartInModel(char, "HumanoidRootPart")
                 local hum = char:FindFirstChildOfClass("Humanoid")
-                if root and hum and hum.Health > 0 then
+                if root and (not hum or hum.Health > 0) then
                     local mate = IsTeammate(plr)
                     local allowed = (mate and Config.Visuals.ShowTeammates) or ((not mate) and Config.Visuals.ShowEnemies)
                     if allowed then
